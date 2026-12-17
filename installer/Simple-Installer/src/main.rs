@@ -18,12 +18,9 @@ enum Page {
     Editor,
     InitialBranch,
     PathEnv,
-    Ssh,
     HttpsBackend,
     LineEndings,
-    Terminal,
     PullBehavior,
-    CredentialHelper,
     ExtraOptions,
     Installing,
     Finished,
@@ -36,6 +33,18 @@ enum EditorChoice {
     Vim,
     Nano,
     Sublime,
+}
+
+impl EditorChoice {
+    fn command(self) -> &'static str {
+        match self {
+            Self::Notepad => "notepad",
+            Self::VsCode => "code --wait",
+            Self::Vim => "vim",
+            Self::Nano => "nano",
+            Self::Sublime => "subl -w",
+        }
+    }
 }
 
 impl std::fmt::Display for EditorChoice {
@@ -58,19 +67,14 @@ enum Message {
     Cancel,
     ToggleOnlyNew(bool),
     ToggleDesktopIcon(bool),
-    ToggleExplorer(bool),
-    ToggleLfs(bool),
     ToggleAssociate(bool),
     SelectEditor(EditorChoice),
     BranchMode(bool),
     BranchNameChanged(String),
     PathMode(u8),
-    SshMode(u8),
     HttpsMode(u8),
     LineEndingMode(u8),
-    TerminalMode(u8),
     PullMode(u8),
-    CredMode(u8),
     ToggleFsCache(bool),
     ToggleSymlinks(bool),
     ToggleLaunch(bool),
@@ -82,19 +86,14 @@ struct SetupApp {
     page: Page,
     only_new_options: bool,
     desktop_icon: bool,
-    explorer_integration: bool,
-    git_lfs: bool,
     associate_git: bool,
     editor: EditorChoice,
     override_branch: bool,
     branch_name: String,
     path_mode: u8,
-    ssh_mode: u8,
     https_mode: u8,
     line_ending_mode: u8,
-    terminal_mode: u8,
     pull_mode: u8,
-    cred_mode: u8,
     fs_cache: bool,
     symlinks: bool,
     progress: f32,
@@ -109,19 +108,14 @@ impl Default for SetupApp {
             page: Page::Information,
             only_new_options: false,
             desktop_icon: false,
-            explorer_integration: true,
-            git_lfs: true,
             associate_git: true,
             editor: EditorChoice::Notepad,
             override_branch: false,
             branch_name: "main".to_owned(),
             path_mode: 1,
-            ssh_mode: 0,
             https_mode: 1,
             line_ending_mode: 0,
-            terminal_mode: 0,
             pull_mode: 0,
-            cred_mode: 1,
             fs_cache: true,
             symlinks: true,
             progress: 0.0,
@@ -141,13 +135,10 @@ impl SetupApp {
                     Page::Components => Page::Editor,
                     Page::Editor => Page::InitialBranch,
                     Page::InitialBranch => Page::PathEnv,
-                    Page::PathEnv => Page::Ssh,
-                    Page::Ssh => Page::HttpsBackend,
+                    Page::PathEnv => Page::HttpsBackend,
                     Page::HttpsBackend => Page::LineEndings,
-                    Page::LineEndings => Page::Terminal,
-                    Page::Terminal => Page::PullBehavior,
-                    Page::PullBehavior => Page::CredentialHelper,
-                    Page::CredentialHelper => Page::ExtraOptions,
+                    Page::LineEndings => Page::PullBehavior,
+                    Page::PullBehavior => Page::ExtraOptions,
                     Page::ExtraOptions => {
                         self.progress = 0.0;
                         self.status_text = "Extracting C:\\Program Files\\git-oss\\bin\\git-oss.exe".to_owned();
@@ -163,38 +154,37 @@ impl SetupApp {
                     Page::Editor => Page::Components,
                     Page::InitialBranch => Page::Editor,
                     Page::PathEnv => Page::InitialBranch,
-                    Page::Ssh => Page::PathEnv,
-                    Page::HttpsBackend => Page::Ssh,
+                    Page::HttpsBackend => Page::PathEnv,
                     Page::LineEndings => Page::HttpsBackend,
-                    Page::Terminal => Page::LineEndings,
-                    Page::PullBehavior => Page::Terminal,
-                    Page::CredentialHelper => Page::PullBehavior,
-                    Page::ExtraOptions => Page::CredentialHelper,
+                    Page::PullBehavior => Page::LineEndings,
+                    Page::ExtraOptions => Page::PullBehavior,
                     other => other,
                 };
             }
             Message::Cancel => std::process::exit(0),
             Message::ToggleOnlyNew(v) => self.only_new_options = v,
             Message::ToggleDesktopIcon(v) => self.desktop_icon = v,
-            Message::ToggleExplorer(v) => self.explorer_integration = v,
-            Message::ToggleLfs(v) => self.git_lfs = v,
             Message::ToggleAssociate(v) => self.associate_git = v,
             Message::SelectEditor(e) => self.editor = e,
             Message::BranchMode(v) => self.override_branch = v,
             Message::BranchNameChanged(s) => self.branch_name = s,
             Message::PathMode(v) => self.path_mode = v,
-            Message::SshMode(v) => self.ssh_mode = v,
             Message::HttpsMode(v) => self.https_mode = v,
             Message::LineEndingMode(v) => self.line_ending_mode = v,
-            Message::TerminalMode(v) => self.terminal_mode = v,
             Message::PullMode(v) => self.pull_mode = v,
-            Message::CredMode(v) => self.cred_mode = v,
             Message::ToggleFsCache(v) => self.fs_cache = v,
             Message::ToggleSymlinks(v) => self.symlinks = v,
             Message::ToggleLaunch(v) => self.launch_after = v,
             Message::ToggleReleaseNotes(v) => self.view_release_notes = v,
             Message::InstallStep => {
                 self.page = Page::Installing;
+                if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
+                    let cfg_path = std::path::PathBuf::from(home).join(".gitconfig");
+                    let _ = std::fs::write(
+                        cfg_path,
+                        format!("[core]\n\teditor = {}\n", self.editor.command()),
+                    );
+                }
                 self.progress = 1.0;
                 self.status_text = "Completed installation of git-oss.".to_owned();
                 self.page = Page::Finished;
@@ -210,12 +200,9 @@ impl SetupApp {
             Page::Editor => ("Choosing the default editor used by git-oss", "Which editor would you like git-oss to use?"),
             Page::InitialBranch => ("Adjusting the name of the initial branch in new repositories", "What would you like git-oss to name the initial branch after \"git-oss init\"?"),
             Page::PathEnv => ("Adjusting your PATH environment", "How would you like to use git-oss from the command line?"),
-            Page::Ssh => ("Choosing the SSH executable", "Which Secure Shell client program would you like git-oss to use?"),
             Page::HttpsBackend => ("Choosing HTTPS transport backend", "Which SSL/TLS library would you like git-oss to use for HTTPS connections?"),
             Page::LineEndings => ("Configuring the line ending conversions", "How should git-oss treat line endings in text files?"),
-            Page::Terminal => ("Configuring the terminal emulator", "Which terminal emulator do you want to use?"),
             Page::PullBehavior => ("Choose the default behavior of `git-oss pull`", "Pulling attempts a fast-forward first."),
-            Page::CredentialHelper => ("Choose a credential helper", "Which credential helper should be configured?"),
             Page::ExtraOptions => ("Configuring extra options", "Which features would you like to enable?"),
             Page::Installing => ("Installing", "Please wait while Setup installs git-oss on your computer."),
             Page::Finished => ("Completing the git-oss Setup Wizard", "Setup has finished installing git-oss on your computer."),
@@ -236,8 +223,6 @@ impl SetupApp {
 
             Page::Components => column![
                 checkbox(self.desktop_icon).label("On the Desktop").on_toggle(Message::ToggleDesktopIcon),
-                checkbox(self.explorer_integration).label("Windows Explorer integration").on_toggle(Message::ToggleExplorer),
-                checkbox(self.git_lfs).label("Git LFS (Large File Support)").on_toggle(Message::ToggleLfs),
                 checkbox(self.associate_git).label("Associate .git* configuration files with default editor").on_toggle(Message::ToggleAssociate),
             ].spacing(8).height(Length::Fill).into(),
 
@@ -261,11 +246,6 @@ impl SetupApp {
                 radio("Use git-oss and optional Unix tools from the Command Prompt", 2, Some(self.path_mode), Message::PathMode),
             ].spacing(8).height(Length::Fill).into(),
 
-            Page::Ssh => column![
-                radio("Use bundled OpenSSH", 0, Some(self.ssh_mode), Message::SshMode),
-                radio("Use external OpenSSH", 1, Some(self.ssh_mode), Message::SshMode),
-            ].spacing(8).height(Length::Fill).into(),
-
             Page::HttpsBackend => column![
                 radio("Use the OpenSSL library", 0, Some(self.https_mode), Message::HttpsMode),
                 radio("Use the native Windows Secure Channel library", 1, Some(self.https_mode), Message::HttpsMode),
@@ -277,20 +257,10 @@ impl SetupApp {
                 radio("Checkout as-is, commit as-is", 2, Some(self.line_ending_mode), Message::LineEndingMode),
             ].spacing(8).height(Length::Fill).into(),
 
-            Page::Terminal => column![
-                radio("Use MinTTY (the default terminal)", 0, Some(self.terminal_mode), Message::TerminalMode),
-                radio("Use Windows' default console window", 1, Some(self.terminal_mode), Message::TerminalMode),
-            ].spacing(8).height(Length::Fill).into(),
-
             Page::PullBehavior => column![
                 radio("Merge (fast-forward or merge commit)", 0, Some(self.pull_mode), Message::PullMode),
                 radio("Rebase", 1, Some(self.pull_mode), Message::PullMode),
                 radio("Fast-forward only", 2, Some(self.pull_mode), Message::PullMode),
-            ].spacing(8).height(Length::Fill).into(),
-
-            Page::CredentialHelper => column![
-                radio("Git Credential Manager", 0, Some(self.cred_mode), Message::CredMode),
-                radio("None", 1, Some(self.cred_mode), Message::CredMode),
             ].spacing(8).height(Length::Fill).into(),
 
             Page::ExtraOptions => column![
