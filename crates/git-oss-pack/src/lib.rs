@@ -1,0 +1,2 @@
+//! git-oss-pack crate
+

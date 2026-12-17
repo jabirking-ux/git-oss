@@ -1,0 +1,2 @@
+//! git-oss-revisions crate
+

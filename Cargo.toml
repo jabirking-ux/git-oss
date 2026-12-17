@@ -1,0 +1,36 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/git-oss-core",
+    "crates/git-oss-objects",
+    "crates/git-oss-trees",
+    "crates/git-oss-index",
+    "crates/git-oss-refs",
+    "crates/git-oss-repository",
+    "crates/git-oss-revisions",
+    "crates/git-oss-diff",
+    "crates/git-oss-merge",
+    "crates/git-oss-pack",
+    "crates/git-oss-transport",
+    "crates/git-oss-config",
+    "crates/git-oss-advanced",
+    "crates/git-oss-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/jabirking-ux/git-oss"
+authors = ["git-oss contributors"]
+rust-version = "1.80"
+
+[workspace.dependencies]
+thiserror = "2.0"
+sha1 = "0.10"
+sha2 = "0.10"
+flate2 = "1.0"
+hex = "0.4"
+clap = { version = "4.5", features = ["derive"] }
+tracing = "0.1"
+tempfile = "3.14"

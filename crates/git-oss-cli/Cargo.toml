@@ -1,0 +1,16 @@
+[package]
+name = "git-oss-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "git-oss"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+thiserror.workspace = true
+git-oss-core = { path = "../git-oss-core" }
+git-oss-objects = { path = "../git-oss-objects" }
+git-oss-repository = { path = "../git-oss-repository" }
