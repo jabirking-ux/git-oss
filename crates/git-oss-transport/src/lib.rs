@@ -1,8 +1,12 @@
 //! Git transport: pkt-line framing and local repository cloning.
 
 use std::fs;
+use std::io::Read;
 use std::path::Path;
+use std::str::FromStr;
 
+use git_oss_core::{HashAlgorithm, ObjectId};
+use git_oss_pack::unpack_pack_with_deltas;
 use git_oss_refs::{RefError, RefStore, RefTarget};
 use git_oss_repository::{InitOptions, Repository, RepositoryError};
 use thiserror::Error;
@@ -73,6 +77,116 @@ pub fn clone_local(src: &Path, dst: &Path) -> Result<Repository, TransportError>
     Ok(dst_repo)
 }
 
+/// Discovers references from a Smart HTTP remote (`<url>/info/refs?service=git-upload-pack`).
+pub fn discover_refs_http(url: &str) -> Result<Vec<(String, ObjectId)>, TransportError> {
+    let base = url.trim_end_matches('/');
+    let info_url = format!("{base}/info/refs?service=git-upload-pack");
+    let resp = ureq::get(&info_url)
+        .set("User-Agent", "git-oss/0.1")
+        .call()
+        .map_err(|e| TransportError::Http(e.to_string()))?;
+
+    let mut body = Vec::new();
+    resp.into_reader().read_to_end(&mut body)?;
+
+    let mut refs = Vec::new();
+    let mut rest = body.as_slice();
+    while rest.len() >= 4 {
+        let (pkt, next) = decode_pkt_line(rest)?;
+        rest = next;
+        let Some(line) = pkt else {
+            continue;
+        };
+        if line.starts_with(b"# service=") {
+            continue;
+        }
+        let line_str = String::from_utf8_lossy(line);
+        let clean = line_str.split('\0').next().unwrap_or("").trim();
+        if let Some((oid_str, ref_name)) = clean.split_once(' ') {
+            if let Ok(id) = ObjectId::from_str(oid_str.trim()) {
+                refs.push((ref_name.trim().to_owned(), id));
+            }
+        }
+    }
+    Ok(refs)
+}
+
+/// Fetches a packfile over Smart HTTP (`POST <url>/git-upload-pack`) for `wants`.
+pub fn fetch_pack_http(url: &str, wants: &[ObjectId]) -> Result<Vec<u8>, TransportError> {
+    let base = url.trim_end_matches('/');
+    let upload_url = format!("{base}/git-upload-pack");
+
+    let mut req_body = Vec::new();
+    for (i, id) in wants.iter().enumerate() {
+        let line = if i == 0 {
+            format!("want {id} ofs-delta\n")
+        } else {
+            format!("want {id}\n")
+        };
+        req_body.extend_from_slice(&encode_pkt_line(line.as_bytes()));
+    }
+    req_body.extend_from_slice(FLUSH_PKT);
+    req_body.extend_from_slice(&encode_pkt_line(b"done\n"));
+
+    let resp = ureq::post(&upload_url)
+        .set("Content-Type", "application/x-git-upload-pack-request")
+        .set("User-Agent", "git-oss/0.1")
+        .send_bytes(&req_body)
+        .map_err(|e| TransportError::Http(e.to_string()))?;
+
+    let mut raw = Vec::new();
+    resp.into_reader().read_to_end(&mut raw)?;
+
+    // Locate `PACK` header (skipping optional `NAK\n` pkt-line).
+    let pack_pos = raw
+        .windows(4)
+        .position(|w| w == b"PACK")
+        .ok_or(TransportError::InvalidPktLine)?;
+    Ok(raw[pack_pos..].to_vec())
+}
+
+/// Clones a remote repository over Smart HTTP/HTTPS into `dst`.
+pub fn clone_http(url: &str, dst: &Path) -> Result<Repository, TransportError> {
+    let refs = discover_refs_http(url)?;
+    let head_id = refs
+        .iter()
+        .find(|(name, _)| name == "HEAD")
+        .or_else(|| refs.iter().find(|(name, _)| name == "refs/heads/main"))
+        .or_else(|| refs.first())
+        .map(|(_, id)| *id)
+        .ok_or_else(|| TransportError::Http("remote repository has no refs".to_owned()))?;
+
+    let repo = Repository::init(
+        dst,
+        InitOptions {
+            bare: false,
+            initial_branch: "main".to_owned(),
+            hash_algorithm: HashAlgorithm::Sha1,
+        },
+    )?;
+
+    let pack_bytes = fetch_pack_http(url, &[head_id])?;
+    let objects = unpack_pack_with_deltas(&pack_bytes, HashAlgorithm::Sha1)
+        .map_err(|e| TransportError::Http(e.to_string()))?;
+
+    let store = repo.objects();
+    for (_, obj) in &objects {
+        let _ = store.write(obj);
+    }
+
+    let dst_refs = RefStore::new(repo.git_dir());
+    for (name, id) in &refs {
+        if name != "HEAD" && !name.ends_with("^{}") {
+            let _ = dst_refs.update_ref(name, id);
+        }
+    }
+    if !refs.iter().any(|(n, _)| n == "refs/heads/main") {
+        dst_refs.update_ref("refs/heads/main", &head_id)?;
+    }
+
+    Ok(repo)
+}
+
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), std::io::Error> {
     if !src.is_dir() {
         return Ok(());
@@ -100,6 +214,8 @@ pub enum TransportError {
     TruncatedPktLine,
     #[error("invalid pkt-line header")]
     InvalidPktLine,
+    #[error("HTTP transport error: {0}")]
+    Http(String),
     #[error(transparent)]
     Repository(#[from] RepositoryError),
     #[error(transparent)]

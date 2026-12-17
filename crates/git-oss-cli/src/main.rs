@@ -535,13 +535,25 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         Commands::Clone { source, target } => {
+            let src_str = source.to_string_lossy();
             let dst = target.unwrap_or_else(|| {
-                source
-                    .file_name()
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| PathBuf::from("repo"))
+                let name = src_str
+                    .trim_end_matches('/')
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or("repo")
+                    .trim_end_matches(".git");
+                PathBuf::from(name)
             });
-            git_oss_transport::clone_local(&source, &dst)?;
+            if src_str.starts_with("http://") || src_str.starts_with("https://") {
+                let repo = git_oss_transport::clone_http(&src_str, &dst)?;
+                let refs = RefStore::new(repo.git_dir());
+                if let Some(head_id) = refs.resolve_head()? {
+                    checkout_commit(&repo, &head_id)?;
+                }
+            } else {
+                git_oss_transport::clone_local(&source, &dst)?;
+            }
             println!("Cloned into '{}'", dst.display());
         }
         Commands::Fsck => {

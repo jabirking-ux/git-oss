@@ -138,6 +138,109 @@ pub fn build_pack_index(
     out
 }
 
+/// Unpacks all objects from a packfile v2, resolving `OFS_DELTA` (6) and `REF_DELTA` (7) entries.
+pub fn unpack_pack_with_deltas(
+    data: &[u8],
+    algo: HashAlgorithm,
+) -> Result<Vec<(ObjectId, RawObject)>, PackError> {
+    use std::collections::HashMap;
+
+    let hash_len = algo.digest_len();
+    if data.len() < 12 + hash_len {
+        return Err(PackError::Truncated);
+    }
+    if &data[0..4] != PACK_MAGIC {
+        return Err(PackError::InvalidMagic);
+    }
+    let version = u32::from_be_bytes(data[4..8].try_into().unwrap());
+    if version != 2 {
+        return Err(PackError::UnsupportedVersion(version));
+    }
+    let count = u32::from_be_bytes(data[8..12].try_into().unwrap()) as usize;
+    let content_end = data.len() - hash_len;
+
+    let mut pos = 12;
+    let mut by_offset: HashMap<usize, RawObject> = HashMap::with_capacity(count);
+    let mut by_id: HashMap<ObjectId, RawObject> = HashMap::with_capacity(count);
+    let mut out = Vec::with_capacity(count);
+
+    for _ in 0..count {
+        if pos >= content_end {
+            return Err(PackError::Truncated);
+        }
+        let entry_offset = pos;
+        let mut b = data[pos];
+        pos += 1;
+        let type_code = (b >> 4) & 0x07;
+        let mut size = (b & 0x0F) as usize;
+        let mut shift = 4;
+        while b & 0x80 != 0 {
+            if pos >= content_end {
+                return Err(PackError::Truncated);
+            }
+            b = data[pos];
+            pos += 1;
+            size |= ((b & 0x7F) as usize) << shift;
+            shift += 7;
+        }
+
+        let raw = match type_code {
+            1..=4 => {
+                let kind = code_to_object_type(type_code)?;
+                let mut decoder = ZlibDecoder::new(&data[pos..content_end]);
+                let mut payload = Vec::with_capacity(size);
+                decoder.read_to_end(&mut payload)?;
+                pos += decoder.total_in() as usize;
+                RawObject::new(kind, payload)
+            }
+            6 => {
+                // OFS_DELTA: negative offset varint
+                let mut c = data[pos];
+                pos += 1;
+                let mut neg_offset = (c & 0x7F) as usize;
+                while c & 0x80 != 0 {
+                    c = data[pos];
+                    pos += 1;
+                    neg_offset = ((neg_offset + 1) << 7) | (c & 0x7F) as usize;
+                }
+                let base_offset = entry_offset
+                    .checked_sub(neg_offset)
+                    .ok_or(PackError::Truncated)?;
+                let base = by_offset.get(&base_offset).ok_or(PackError::Truncated)?;
+                let mut decoder = ZlibDecoder::new(&data[pos..content_end]);
+                let mut delta = Vec::with_capacity(size);
+                decoder.read_to_end(&mut delta)?;
+                pos += decoder.total_in() as usize;
+                let reconstructed = apply_delta(&base.data, &delta)?;
+                RawObject::new(base.kind, reconstructed)
+            }
+            7 => {
+                // REF_DELTA: base ObjectId
+                if pos + hash_len > content_end {
+                    return Err(PackError::Truncated);
+                }
+                let base_id = ObjectId::from_bytes(&data[pos..pos + hash_len])?;
+                pos += hash_len;
+                let base = by_id.get(&base_id).ok_or(PackError::Truncated)?;
+                let mut decoder = ZlibDecoder::new(&data[pos..content_end]);
+                let mut delta = Vec::with_capacity(size);
+                decoder.read_to_end(&mut delta)?;
+                pos += decoder.total_in() as usize;
+                let reconstructed = apply_delta(&base.data, &delta)?;
+                RawObject::new(base.kind, reconstructed)
+            }
+            other => return Err(PackError::UnsupportedObjectType(other)),
+        };
+
+        let id = raw.id(algo);
+        by_offset.insert(entry_offset, raw.clone());
+        by_id.insert(id, raw.clone());
+        out.push((id, raw));
+    }
+
+    Ok(out)
+}
+
 /// Verifies a packfile v2 header, trailing checksum, and all object entries.
 pub fn verify_pack(
     data: &[u8],
