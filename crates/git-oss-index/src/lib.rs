@@ -134,15 +134,12 @@ impl Index {
 
     /// Serializes the index in v2 format with trailing checksum.
     pub fn serialize(&self, algo: HashAlgorithm) -> Vec<u8> {
-        let mut sorted = self.entries.clone();
-        sorted.sort_by(|a, b| a.path.cmp(&b.path));
-
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(12 + self.entries.len() * 80 + algo.digest_len());
         out.extend_from_slice(INDEX_MAGIC);
         out.extend_from_slice(&2u32.to_be_bytes());
-        out.extend_from_slice(&(sorted.len() as u32).to_be_bytes());
+        out.extend_from_slice(&(self.entries.len() as u32).to_be_bytes());
 
-        for e in &sorted {
+        for e in &self.entries {
             let entry_start = out.len();
             out.extend_from_slice(&e.ctime_sec.to_be_bytes());
             out.extend_from_slice(&e.ctime_nsec.to_be_bytes());

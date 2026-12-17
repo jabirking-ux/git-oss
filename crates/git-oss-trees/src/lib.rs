@@ -88,10 +88,8 @@ impl Tree {
 
     /// Serializes the tree into raw Git tree payload bytes.
     pub fn serialize(&self) -> Vec<u8> {
-        let mut sorted = self.entries.clone();
-        sorted.sort();
-        let mut out = Vec::new();
-        for entry in &sorted {
+        let mut out = Vec::with_capacity(self.entries.len() * 40);
+        for entry in &self.entries {
             out.extend_from_slice(entry.mode.as_octal_str().as_bytes());
             out.push(b' ');
             out.extend_from_slice(entry.name.as_bytes());
