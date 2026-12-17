@@ -160,9 +160,9 @@ pub fn unpack_pack_with_deltas(
     let content_end = data.len() - hash_len;
 
     let mut pos = 12;
-    let mut by_offset: HashMap<usize, RawObject> = HashMap::with_capacity(count);
-    let mut by_id: HashMap<ObjectId, RawObject> = HashMap::with_capacity(count);
-    let mut out = Vec::with_capacity(count);
+    let mut by_offset: HashMap<usize, usize> = HashMap::with_capacity(count);
+    let mut by_id: HashMap<ObjectId, usize> = HashMap::with_capacity(count);
+    let mut out: Vec<(ObjectId, RawObject)> = Vec::with_capacity(count);
 
     for _ in 0..count {
         if pos >= content_end {
@@ -206,7 +206,8 @@ pub fn unpack_pack_with_deltas(
                 let base_offset = entry_offset
                     .checked_sub(neg_offset)
                     .ok_or(PackError::Truncated)?;
-                let base = by_offset.get(&base_offset).ok_or(PackError::Truncated)?;
+                let &base_idx = by_offset.get(&base_offset).ok_or(PackError::Truncated)?;
+                let base = &out[base_idx].1;
                 let mut decoder = ZlibDecoder::new(&data[pos..content_end]);
                 let mut delta = Vec::with_capacity(size);
                 decoder.read_to_end(&mut delta)?;
@@ -221,7 +222,8 @@ pub fn unpack_pack_with_deltas(
                 }
                 let base_id = ObjectId::from_bytes(&data[pos..pos + hash_len])?;
                 pos += hash_len;
-                let base = by_id.get(&base_id).ok_or(PackError::Truncated)?;
+                let &base_idx = by_id.get(&base_id).ok_or(PackError::Truncated)?;
+                let base = &out[base_idx].1;
                 let mut decoder = ZlibDecoder::new(&data[pos..content_end]);
                 let mut delta = Vec::with_capacity(size);
                 decoder.read_to_end(&mut delta)?;
@@ -233,8 +235,9 @@ pub fn unpack_pack_with_deltas(
         };
 
         let id = raw.id(algo);
-        by_offset.insert(entry_offset, raw.clone());
-        by_id.insert(id, raw.clone());
+        let idx = out.len();
+        by_offset.insert(entry_offset, idx);
+        by_id.insert(id, idx);
         out.push((id, raw));
     }
 

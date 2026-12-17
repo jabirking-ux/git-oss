@@ -14,16 +14,17 @@ pub fn unified_diff(old_label: &str, new_label: &str, old_text: &str, new_text: 
     let old_lines: Vec<&str> = old_text.lines().collect();
     let new_lines: Vec<&str> = new_text.lines().collect();
 
-    // LCS DP table
+    // Flat LCS DP table (single allocation)
     let n = old_lines.len();
     let m = new_lines.len();
-    let mut dp = vec![vec![0usize; m + 1]; n + 1];
+    let stride = m + 1;
+    let mut dp = vec![0usize; (n + 1) * stride];
     for i in (0..n).rev() {
         for j in (0..m).rev() {
-            dp[i][j] = if old_lines[i] == new_lines[j] {
-                dp[i + 1][j + 1] + 1
+            dp[i * stride + j] = if old_lines[i] == new_lines[j] {
+                dp[(i + 1) * stride + (j + 1)] + 1
             } else {
-                dp[i + 1][j].max(dp[i][j + 1])
+                dp[(i + 1) * stride + j].max(dp[i * stride + (j + 1)])
             };
         }
     }
@@ -35,7 +36,7 @@ pub fn unified_diff(old_label: &str, new_label: &str, old_text: &str, new_text: 
             hunks.push(format!(" {}", old_lines[i]));
             i += 1;
             j += 1;
-        } else if dp[i + 1][j] >= dp[i][j + 1] {
+        } else if dp[(i + 1) * stride + j] >= dp[i * stride + (j + 1)] {
             hunks.push(format!("-{}", old_lines[i]));
             i += 1;
         } else {
