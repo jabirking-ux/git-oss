@@ -45,6 +45,26 @@ impl EditorChoice {
             Self::Sublime => "subl -w",
         }
     }
+
+    fn exe_name(self) -> &'static str {
+        match self {
+            Self::Notepad => "notepad.exe",
+            Self::VsCode => "code.cmd",
+            Self::Vim => "vim.exe",
+            Self::Nano => "nano.exe",
+            Self::Sublime => "subl.exe",
+        }
+    }
+
+    fn winget_id(self) -> Option<&'static str> {
+        match self {
+            Self::Notepad => None,
+            Self::VsCode => Some("Microsoft.VisualStudioCode"),
+            Self::Vim => Some("vim.vim"),
+            Self::Nano => Some("GNU.Nano"),
+            Self::Sublime => Some("SublimeHQ.SublimeText.4"),
+        }
+    }
 }
 
 impl std::fmt::Display for EditorChoice {
@@ -178,6 +198,26 @@ impl SetupApp {
             Message::ToggleReleaseNotes(v) => self.view_release_notes = v,
             Message::InstallStep => {
                 self.page = Page::Installing;
+                let exe = self.editor.exe_name();
+                let installed = std::process::Command::new("where")
+                    .arg(exe)
+                    .output()
+                    .map(|o| o.status.success())
+                    .unwrap_or(false);
+                if !installed {
+                    if let Some(pkg_id) = self.editor.winget_id() {
+                        let _ = std::process::Command::new("winget")
+                            .args([
+                                "install",
+                                "--id",
+                                pkg_id,
+                                "--silent",
+                                "--accept-package-agreements",
+                                "--accept-source-agreements",
+                            ])
+                            .status();
+                    }
+                }
                 if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
                     let cfg_path = std::path::PathBuf::from(home).join(".gitconfig");
                     let _ = std::fs::write(
