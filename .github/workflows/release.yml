@@ -1,0 +1,35 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    name: Build & Release (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build git-oss
+        run: cargo build --release --bin git-oss
+
+      - name: Build git-oss-setup.exe
+        run: |
+          cargo build --release --manifest-path installer/Simple-Installer/Cargo.toml
+          Copy-Item target/release/git-oss.exe git-oss-windows-x86_64.exe
+          Copy-Item installer/Simple-Installer/target/release/Simple-Installer.exe git-oss-setup.exe
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            git-oss-setup.exe
+            git-oss-windows-x86_64.exe
+          generate_release_notes: true
