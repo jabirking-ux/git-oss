@@ -199,6 +199,99 @@ pub fn verify_pack(
     Ok(objects)
 }
 
+/// Applies a Git packfile delta instruction stream to `base` to reconstruct the target object.
+pub fn apply_delta(base: &[u8], delta: &[u8]) -> Result<Vec<u8>, PackError> {
+    let (base_size, mut pos) = read_varint(delta, 0)?;
+    if base_size != base.len() {
+        return Err(PackError::DeltaSizeMismatch {
+            expected: base_size,
+            actual: base.len(),
+        });
+    }
+    let (target_size, p) = read_varint(delta, pos)?;
+    pos = p;
+
+    let mut out = Vec::with_capacity(target_size);
+    while pos < delta.len() {
+        let cmd = delta[pos];
+        pos += 1;
+        if cmd & 0x80 != 0 {
+            // Copy from base
+            let mut offset = 0usize;
+            let mut size = 0usize;
+            if cmd & 0x01 != 0 {
+                offset |= usize::from(delta[pos]);
+                pos += 1;
+            }
+            if cmd & 0x02 != 0 {
+                offset |= usize::from(delta[pos]) << 8;
+                pos += 1;
+            }
+            if cmd & 0x04 != 0 {
+                offset |= usize::from(delta[pos]) << 16;
+                pos += 1;
+            }
+            if cmd & 0x08 != 0 {
+                offset |= usize::from(delta[pos]) << 24;
+                pos += 1;
+            }
+            if cmd & 0x10 != 0 {
+                size |= usize::from(delta[pos]);
+                pos += 1;
+            }
+            if cmd & 0x20 != 0 {
+                size |= usize::from(delta[pos]) << 8;
+                pos += 1;
+            }
+            if cmd & 0x40 != 0 {
+                size |= usize::from(delta[pos]) << 16;
+                pos += 1;
+            }
+            if size == 0 {
+                size = 0x10000;
+            }
+            if offset + size > base.len() {
+                return Err(PackError::Truncated);
+            }
+            out.extend_from_slice(&base[offset..offset + size]);
+        } else if cmd != 0 {
+            // Insert literal bytes
+            let len = usize::from(cmd);
+            if pos + len > delta.len() {
+                return Err(PackError::Truncated);
+            }
+            out.extend_from_slice(&delta[pos..pos + len]);
+            pos += len;
+        } else {
+            return Err(PackError::UnsupportedObjectType(0));
+        }
+    }
+    if out.len() != target_size {
+        return Err(PackError::DeltaSizeMismatch {
+            expected: target_size,
+            actual: out.len(),
+        });
+    }
+    Ok(out)
+}
+
+fn read_varint(data: &[u8], mut pos: usize) -> Result<(usize, usize), PackError> {
+    let mut val = 0usize;
+    let mut shift = 0;
+    loop {
+        if pos >= data.len() {
+            return Err(PackError::Truncated);
+        }
+        let b = data[pos];
+        pos += 1;
+        val |= usize::from(b & 0x7F) << shift;
+        if b & 0x80 == 0 {
+            return Ok((val, pos));
+        }
+        shift += 7;
+    }
+}
+
 fn crc32_ieee(bytes: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
     for &b in bytes {
@@ -223,6 +316,8 @@ pub enum PackError {
     UnsupportedObjectType(u8),
     #[error("packfile checksum mismatch")]
     ChecksumMismatch,
+    #[error("delta size mismatch: expected {expected}, got {actual}")]
+    DeltaSizeMismatch { expected: usize, actual: usize },
     #[error(transparent)]
     Core(#[from] CoreError),
     #[error(transparent)]

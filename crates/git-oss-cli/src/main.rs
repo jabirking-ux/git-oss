@@ -123,6 +123,25 @@ enum Commands {
         #[arg(long)]
         get: String,
     },
+    /// Switch branches
+    Switch { branch: String },
+    /// Checkout a branch or commit
+    Checkout { target: String },
+    /// Reset current HEAD to the specified state
+    Reset {
+        #[arg(long)]
+        hard: bool,
+        #[arg(default_value = "HEAD")]
+        rev: String,
+    },
+    /// Show changes between working tree and index
+    Diff,
+    /// Join two or more development histories together
+    Merge { branch: String },
+    /// Pack unpacked objects in a repository
+    Repack,
+    /// Cleanup unnecessary files and optimize the local repository
+    Gc,
     /// Display version information
     Version,
 }
@@ -169,6 +188,66 @@ fn write_tree_from_index(
 
     let tree = Tree::new(root_entries);
     Ok(repo.objects().write(&tree.to_raw_object())?)
+}
+
+fn checkout_commit(
+    repo: &Repository,
+    commit_id: &ObjectId,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let work_tree = repo
+        .work_tree()
+        .ok_or("cannot checkout in bare repository")?;
+    let raw_commit = repo.objects().read(commit_id)?;
+    let commit = Commit::parse(&raw_commit.data)?;
+    let mut index = Index::default();
+    checkout_tree_recursive(repo, &commit.tree, work_tree, "", &mut index)?;
+    index.write_to(&repo.git_dir().join("index"), repo.hash_algorithm())?;
+    Ok(())
+}
+
+fn checkout_tree_recursive(
+    repo: &Repository,
+    tree_id: &ObjectId,
+    dir: &std::path::Path,
+    prefix: &str,
+    index: &mut Index,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let raw_tree = repo.objects().read(tree_id)?;
+    let tree = Tree::parse(&raw_tree.data, repo.hash_algorithm())?;
+    for entry in tree.entries {
+        let rel = if prefix.is_empty() {
+            entry.name.clone()
+        } else {
+            format!("{prefix}/{}", entry.name)
+        };
+        let target = dir.join(&entry.name);
+        if entry.mode.is_tree() {
+            fs::create_dir_all(&target)?;
+            checkout_tree_recursive(repo, &entry.id, &target, &rel, index)?;
+        } else {
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let blob = repo.objects().read(&entry.id)?;
+            fs::write(&target, &blob.data)?;
+            index.add_or_update(IndexEntry {
+                ctime_sec: 0,
+                ctime_nsec: 0,
+                mtime_sec: 0,
+                mtime_nsec: 0,
+                dev: 0,
+                ino: 0,
+                mode: 0o100644,
+                uid: 0,
+                gid: 0,
+                size: blob.data.len() as u32,
+                id: entry.id,
+                flags: 0,
+                path: rel,
+            });
+        }
+    }
+    Ok(())
 }
 
 fn default_signature() -> Signature {
@@ -479,6 +558,115 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 return Err(format!("config key not found: {get}").into());
             }
+        }
+        Commands::Switch { branch } | Commands::Checkout { target: branch } => {
+            let repo = Repository::discover(".")?;
+            let refs = RefStore::new(repo.git_dir());
+            let target_ref = format!("refs/heads/{branch}");
+            let commit_id = refs
+                .resolve_ref(&target_ref)?
+                .ok_or_else(|| format!("branch not found: {branch}"))?;
+            refs.update_symbolic_ref("HEAD", &target_ref)?;
+            checkout_commit(&repo, &commit_id)?;
+            println!("Switched to branch '{branch}'");
+        }
+        Commands::Reset { hard, rev } => {
+            let repo = Repository::discover(".")?;
+            let refs = RefStore::new(repo.git_dir());
+            let target_id = git_oss_revisions::rev_parse(&rev, &refs, &repo.objects())?;
+            match refs.read_head()? {
+                RefTarget::Symbolic(target) => refs.update_ref(&target, &target_id)?,
+                RefTarget::Direct(_) => refs.update_ref("HEAD", &target_id)?,
+            }
+            if hard {
+                checkout_commit(&repo, &target_id)?;
+            }
+            println!("HEAD is now at {target_id}");
+        }
+        Commands::Diff => {
+            let repo = Repository::discover(".")?;
+            let work_tree = repo.work_tree().ok_or("cannot diff in bare repository")?;
+            let index = Index::read_from(&repo.git_dir().join("index"), repo.hash_algorithm())?;
+            for entry in &index.entries {
+                let wt_path = work_tree.join(&entry.path);
+                if wt_path.is_file() {
+                    let wt_bytes = fs::read(&wt_path)?;
+                    let idx_obj = repo.objects().read(&entry.id)?;
+                    if wt_bytes != idx_obj.data
+                        && !git_oss_diff::is_binary(&wt_bytes)
+                        && !git_oss_diff::is_binary(&idx_obj.data)
+                    {
+                        let old_s = String::from_utf8_lossy(&idx_obj.data);
+                        let new_s = String::from_utf8_lossy(&wt_bytes);
+                        print!(
+                            "{}",
+                            git_oss_diff::unified_diff(
+                                &format!("a/{}", entry.path),
+                                &format!("b/{}", entry.path),
+                                &old_s,
+                                &new_s
+                            )
+                        );
+                    }
+                }
+            }
+        }
+        Commands::Merge { branch } => {
+            let repo = Repository::discover(".")?;
+            let refs = RefStore::new(repo.git_dir());
+            let ours = refs.resolve_head()?.ok_or("HEAD is unborn")?;
+            let theirs = git_oss_revisions::rev_parse(&branch, &refs, &repo.objects())?;
+            if ours == theirs {
+                println!("Already up to date.");
+                return Ok(());
+            }
+            let base = git_oss_revisions::merge_base(ours, theirs, &repo.objects())?;
+            if base == Some(ours) {
+                // Fast-forward
+                match refs.read_head()? {
+                    RefTarget::Symbolic(target) => refs.update_ref(&target, &theirs)?,
+                    RefTarget::Direct(_) => refs.update_ref("HEAD", &theirs)?,
+                }
+                checkout_commit(&repo, &theirs)?;
+                println!("Fast-forward to {theirs}");
+            } else {
+                println!("Merge of {theirs} into {ours} requires 3-way merge (use `git-oss merge-base` / `git-oss diff`).");
+            }
+        }
+        Commands::Repack | Commands::Gc => {
+            let repo = Repository::discover(".")?;
+            let objects_dir = repo.git_dir().join("objects");
+            let mut objs = Vec::new();
+            for entry in fs::read_dir(&objects_dir)? {
+                let entry = entry?;
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.len() == 2
+                    && name.chars().all(|c| c.is_ascii_hexdigit())
+                    && entry.path().is_dir()
+                {
+                    for obj_entry in fs::read_dir(entry.path())? {
+                        let obj_entry = obj_entry?;
+                        let rest = obj_entry.file_name().to_string_lossy().into_owned();
+                        if !rest.starts_with(".tmp_") {
+                            if let Ok(id) = ObjectId::from_str(&format!("{name}{rest}")) {
+                                if let Ok(raw) = repo.objects().read(&id) {
+                                    objs.push(raw);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let (pack_bytes, entries, pack_checksum) =
+                git_oss_pack::build_pack(&objs, repo.hash_algorithm())?;
+            let idx_bytes =
+                git_oss_pack::build_pack_index(&entries, &pack_checksum, repo.hash_algorithm());
+            let pack_dir = objects_dir.join("pack");
+            fs::create_dir_all(&pack_dir)?;
+            let hex = pack_checksum.to_hex();
+            fs::write(pack_dir.join(format!("pack-{hex}.pack")), &pack_bytes)?;
+            fs::write(pack_dir.join(format!("pack-{hex}.idx")), &idx_bytes)?;
+            println!("Packed {} object(s) into pack-{hex}.pack", objs.len());
         }
         Commands::HashObject {
             kind,
