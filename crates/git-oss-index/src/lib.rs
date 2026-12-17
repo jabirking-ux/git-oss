@@ -1,2 +1,1 @@
 //! git-oss-index crate
-
