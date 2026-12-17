@@ -111,6 +111,11 @@ enum Commands {
     },
     /// Validate packed Git archive files
     VerifyPack { pack_file: PathBuf },
+    /// Clone a repository into a new directory
+    Clone {
+        source: PathBuf,
+        target: Option<PathBuf>,
+    },
     /// Display version information
     Version,
 }
@@ -442,6 +447,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             for (id, obj) in objects {
                 println!("{id} {} {}", obj.kind.as_str(), obj.data.len());
             }
+        }
+        Commands::Clone { source, target } => {
+            let dst = target.unwrap_or_else(|| {
+                source
+                    .file_name()
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from("repo"))
+            });
+            git_oss_transport::clone_local(&source, &dst)?;
+            println!("Cloned into '{}'", dst.display());
         }
         Commands::HashObject {
             kind,

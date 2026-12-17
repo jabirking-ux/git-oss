@@ -232,6 +232,7 @@ dependencies = [
  "git-oss-refs",
  "git-oss-repository",
  "git-oss-revisions",
+ "git-oss-transport",
  "git-oss-trees",
  "tempfile",
  "thiserror",
@@ -329,6 +330,10 @@ dependencies = [
 name = "git-oss-transport"
 version = "0.1.0"
 dependencies = [
+ "git-oss-core",
+ "git-oss-objects",
+ "git-oss-refs",
+ "git-oss-repository",
  "thiserror",
 ]
 
