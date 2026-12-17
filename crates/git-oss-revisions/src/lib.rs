@@ -87,27 +87,50 @@ pub fn rev_list(
     Ok(out)
 }
 
-/// Finds the lowest common ancestor (merge-base) of two commits.
+/// Finds the lowest common ancestor (merge-base) of two commits using bidirectional BFS.
 pub fn merge_base(
     a: ObjectId,
     b: ObjectId,
     objects: &LooseObjectStore,
 ) -> Result<Option<ObjectId>, RevisionError> {
-    let ancestors_a: HashSet<ObjectId> = rev_list(a, objects, None)?.into_iter().collect();
-    let mut visited = HashSet::new();
-    let mut queue = VecDeque::new();
-    queue.push_back(b);
-    visited.insert(b);
+    if a == b {
+        return Ok(Some(a));
+    }
 
-    while let Some(id) = queue.pop_front() {
-        if ancestors_a.contains(&id) {
-            return Ok(Some(id));
+    let mut seen_a = HashSet::from([a]);
+    let mut seen_b = HashSet::from([b]);
+    let mut queue_a = VecDeque::from([a]);
+    let mut queue_b = VecDeque::from([b]);
+
+    while !queue_a.is_empty() || !queue_b.is_empty() {
+        if let Some(id) = queue_a.pop_front() {
+            if seen_b.contains(&id) {
+                return Ok(Some(id));
+            }
+            let raw = objects.read(&id)?;
+            let commit = Commit::parse(&raw.data)?;
+            for parent in commit.parents {
+                if seen_b.contains(&parent) {
+                    return Ok(Some(parent));
+                }
+                if seen_a.insert(parent) {
+                    queue_a.push_back(parent);
+                }
+            }
         }
-        let raw = objects.read(&id)?;
-        let commit = Commit::parse(&raw.data)?;
-        for parent in commit.parents {
-            if visited.insert(parent) {
-                queue.push_back(parent);
+        if let Some(id) = queue_b.pop_front() {
+            if seen_a.contains(&id) {
+                return Ok(Some(id));
+            }
+            let raw = objects.read(&id)?;
+            let commit = Commit::parse(&raw.data)?;
+            for parent in commit.parents {
+                if seen_a.contains(&parent) {
+                    return Ok(Some(parent));
+                }
+                if seen_b.insert(parent) {
+                    queue_b.push_back(parent);
+                }
             }
         }
     }

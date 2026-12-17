@@ -54,16 +54,21 @@ pub fn clone_local(src: &Path, dst: &Path) -> Result<Repository, TransportError>
         },
     )?;
 
-    // Copy loose objects
+    // Copy/hardlink loose objects and refs in parallel
     let src_objects = src_repo.git_dir().join("objects");
     let dst_objects = dst_repo.git_dir().join("objects");
-    copy_dir_recursive(&src_objects, &dst_objects)?;
-
-    // Copy refs
     let dst_refs = RefStore::new(dst_repo.git_dir());
-    for (name, id) in src_refs.list_refs()? {
-        dst_refs.update_ref(&name, &id)?;
-    }
+
+    std::thread::scope(|s| -> Result<(), TransportError> {
+        let obj_handle = s.spawn(|| copy_dir_recursive(&src_objects, &dst_objects));
+        for (name, id) in src_refs.list_refs()? {
+            dst_refs.update_ref(&name, &id)?;
+        }
+        obj_handle.join().map_err(|_| {
+            TransportError::Io(std::io::Error::other("object copy thread panicked"))
+        })??;
+        Ok(())
+    })?;
 
     Ok(dst_repo)
 }
@@ -80,7 +85,10 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), std::io::Error> {
         if path.is_dir() {
             copy_dir_recursive(&path, &target)?;
         } else if path.is_file() {
-            fs::copy(&path, &target)?;
+            // Hardlink for instant O(1) clone on same filesystem; fall back to copy.
+            if fs::hard_link(&path, &target).is_err() {
+                fs::copy(&path, &target)?;
+            }
         }
     }
     Ok(())
