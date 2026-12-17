@@ -1,13 +1,19 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::str::FromStr;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand};
 use git_oss_core::{HashAlgorithm, ObjectId};
+use git_oss_index::{Index, IndexEntry};
+use git_oss_objects::commit::{Commit, Signature};
 use git_oss_objects::{ObjectType, RawObject};
+use git_oss_refs::{RefStore, RefTarget};
 use git_oss_repository::{InitOptions, Repository};
+use git_oss_trees::{FileMode, Tree, TreeEntry};
 
 #[derive(Parser)]
 #[command(
@@ -24,48 +30,129 @@ struct Cli {
 enum Commands {
     /// Create an empty Git repository
     Init {
-        /// Directory to initialize (defaults to current directory)
         path: Option<PathBuf>,
-        /// Create a bare repository
         #[arg(long)]
         bare: bool,
-        /// Initial branch name
         #[arg(short = 'b', long = "initial-branch", default_value = "main")]
         initial_branch: String,
-        /// Object format (sha1 or sha256)
         #[arg(long = "object-format", default_value = "sha1")]
         object_format: String,
     },
+    /// Add file contents to the index
+    Add { paths: Vec<PathBuf> },
+    /// Record changes to the repository
+    Commit {
+        #[arg(short = 'm', long = "message")]
+        message: String,
+    },
+    /// Show the working tree status
+    Status,
+    /// Show commit logs
+    Log {
+        #[arg(short = 'n', long = "max-count", default_value_t = 10)]
+        max_count: usize,
+    },
+    /// List or create branches
+    Branch { name: Option<String> },
+    /// List or create tags
+    Tag { name: Option<String> },
+    /// Show information about files in the index
+    LsFiles,
+    /// List the contents of a tree object
+    LsTree { tree_ish: String },
+    /// Create a tree object from the current index
+    WriteTree,
+    /// Create a new commit object
+    CommitTree {
+        tree: String,
+        #[arg(short = 'p')]
+        parent: Option<String>,
+        #[arg(short = 'm')]
+        message: String,
+    },
+    /// List references in a local repository
+    ShowRef,
+    /// Update the object name stored in a ref safely
+    UpdateRef { refname: String, newvalue: String },
     /// Compute object ID and optionally create a blob from a file
     HashObject {
-        /// Object type (blob, tree, commit, tag)
         #[arg(short = 't', default_value = "blob")]
         kind: String,
-        /// Actually write the object into the object database
         #[arg(short = 'w')]
         write: bool,
-        /// Read object from stdin
         #[arg(long)]
         stdin: bool,
-        /// File to hash
         file: Option<PathBuf>,
     },
     /// Provide content or type/size information for repository objects
     CatFile {
-        /// Show object type
         #[arg(short = 't')]
         show_type: bool,
-        /// Show object size
         #[arg(short = 's')]
         show_size: bool,
-        /// Pretty-print object content
         #[arg(short = 'p')]
         pretty: bool,
-        /// Object ID
         object: String,
     },
     /// Display version information
     Version,
+}
+
+fn write_tree_from_index(
+    repo: &Repository,
+    index: &Index,
+) -> Result<ObjectId, Box<dyn std::error::Error>> {
+    let mut root_entries = Vec::new();
+    let mut subdirs: BTreeMap<String, Index> = BTreeMap::new();
+
+    for entry in &index.entries {
+        if let Some((dir, rest)) = entry.path.split_once('/') {
+            let mut sub_entry = entry.clone();
+            sub_entry.path = rest.to_owned();
+            subdirs
+                .entry(dir.to_owned())
+                .or_default()
+                .entries
+                .push(sub_entry);
+        } else {
+            let mode = match entry.mode {
+                0o100755 => FileMode::Executable,
+                0o120000 => FileMode::Symlink,
+                0o160000 => FileMode::Gitlink,
+                _ => FileMode::Blob,
+            };
+            root_entries.push(TreeEntry {
+                mode,
+                name: entry.path.clone(),
+                id: entry.id,
+            });
+        }
+    }
+
+    for (dir, sub_index) in subdirs {
+        let sub_id = write_tree_from_index(repo, &sub_index)?;
+        root_entries.push(TreeEntry {
+            mode: FileMode::Tree,
+            name: dir,
+            id: sub_id,
+        });
+    }
+
+    let tree = Tree::new(root_entries);
+    Ok(repo.objects().write(&tree.to_raw_object())?)
+}
+
+fn default_signature() -> Signature {
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    Signature {
+        name: "git-oss".to_owned(),
+        email: "git-oss@example.com".to_owned(),
+        timestamp: ts,
+        offset: "+0000".to_owned(),
+    }
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -96,6 +183,200 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 repo.git_dir().display()
             );
         }
+        Commands::Add { paths } => {
+            let repo = Repository::discover(".")?;
+            let work_tree = repo.work_tree().ok_or("cannot add to bare repository")?;
+            let index_path = repo.git_dir().join("index");
+            let mut index = Index::read_from(&index_path, repo.hash_algorithm())?;
+
+            for p in paths {
+                let data = fs::read(&p)?;
+                let id = repo
+                    .objects()
+                    .write(&RawObject::new(ObjectType::Blob, data.clone()))?;
+                let rel = p
+                    .canonicalize()?
+                    .strip_prefix(work_tree.canonicalize()?)
+                    .map_err(|_| "path is outside working tree")?
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let meta = fs::metadata(&p)?;
+                let mtime = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs() as u32)
+                    .unwrap_or(0);
+                index.add_or_update(IndexEntry {
+                    ctime_sec: mtime,
+                    ctime_nsec: 0,
+                    mtime_sec: mtime,
+                    mtime_nsec: 0,
+                    dev: 0,
+                    ino: 0,
+                    mode: 0o100644,
+                    uid: 0,
+                    gid: 0,
+                    size: data.len() as u32,
+                    id,
+                    flags: 0,
+                    path: rel,
+                });
+            }
+            index.write_to(&index_path, repo.hash_algorithm())?;
+        }
+        Commands::Commit { message } => {
+            let repo = Repository::discover(".")?;
+            let index_path = repo.git_dir().join("index");
+            let index = Index::read_from(&index_path, repo.hash_algorithm())?;
+            let tree_id = write_tree_from_index(&repo, &index)?;
+
+            let refs = RefStore::new(repo.git_dir());
+            let parent = refs.resolve_head()?;
+            let parents = parent.into_iter().collect();
+            let sig = default_signature();
+            let commit = Commit {
+                tree: tree_id,
+                parents,
+                author: sig.clone(),
+                committer: sig,
+                message,
+            };
+            let commit_id = repo.objects().write(&commit.to_raw_object())?;
+
+            match refs.read_head()? {
+                RefTarget::Symbolic(target) => refs.update_ref(&target, &commit_id)?,
+                RefTarget::Direct(_) => refs.update_ref("HEAD", &commit_id)?,
+            }
+            println!("[{commit_id}]");
+        }
+        Commands::Status => {
+            let repo = Repository::discover(".")?;
+            let refs = RefStore::new(repo.git_dir());
+            match refs.read_head()? {
+                RefTarget::Symbolic(target) => {
+                    let branch = target.strip_prefix("refs/heads/").unwrap_or(&target);
+                    println!("On branch {branch}");
+                }
+                RefTarget::Direct(id) => println!("HEAD detached at {id}"),
+            }
+            let index = Index::read_from(&repo.git_dir().join("index"), repo.hash_algorithm())?;
+            println!("Tracked files in index: {}", index.entries.len());
+            for e in &index.entries {
+                println!("  {}", e.path);
+            }
+        }
+        Commands::Log { max_count } => {
+            let repo = Repository::discover(".")?;
+            let refs = RefStore::new(repo.git_dir());
+            let mut current = refs.resolve_head()?;
+            let mut count = 0;
+            while let Some(id) = current {
+                if count >= max_count {
+                    break;
+                }
+                let raw = repo.objects().read(&id)?;
+                let commit = Commit::parse(&raw.data)?;
+                println!("commit {id}");
+                println!("Author: {} <{}>", commit.author.name, commit.author.email);
+                println!("\n    {}\n", commit.message.trim());
+                current = commit.parents.first().copied();
+                count += 1;
+            }
+        }
+        Commands::Branch { name } => {
+            let repo = Repository::discover(".")?;
+            let refs = RefStore::new(repo.git_dir());
+            if let Some(branch_name) = name {
+                let head_id = refs.resolve_head()?.ok_or("HEAD is unborn")?;
+                refs.update_ref(&format!("refs/heads/{branch_name}"), &head_id)?;
+            } else {
+                for (r, _) in refs.list_refs()? {
+                    if let Some(b) = r.strip_prefix("refs/heads/") {
+                        println!("  {b}");
+                    }
+                }
+            }
+        }
+        Commands::Tag { name } => {
+            let repo = Repository::discover(".")?;
+            let refs = RefStore::new(repo.git_dir());
+            if let Some(tag_name) = name {
+                let head_id = refs.resolve_head()?.ok_or("HEAD is unborn")?;
+                refs.update_ref(&format!("refs/tags/{tag_name}"), &head_id)?;
+            } else {
+                for (r, _) in refs.list_refs()? {
+                    if let Some(t) = r.strip_prefix("refs/tags/") {
+                        println!("{t}");
+                    }
+                }
+            }
+        }
+        Commands::LsFiles => {
+            let repo = Repository::discover(".")?;
+            let index = Index::read_from(&repo.git_dir().join("index"), repo.hash_algorithm())?;
+            for e in &index.entries {
+                println!("{}", e.path);
+            }
+        }
+        Commands::LsTree { tree_ish } => {
+            let repo = Repository::discover(".")?;
+            let id = ObjectId::from_str(&tree_ish)?;
+            let raw = repo.objects().read(&id)?;
+            let tree = Tree::parse(&raw.data, repo.hash_algorithm())?;
+            for e in &tree.entries {
+                let kind = if e.mode.is_tree() { "tree" } else { "blob" };
+                println!(
+                    "{:0>6} {} {}\t{}",
+                    e.mode.as_octal_str(),
+                    kind,
+                    e.id,
+                    e.name
+                );
+            }
+        }
+        Commands::WriteTree => {
+            let repo = Repository::discover(".")?;
+            let index = Index::read_from(&repo.git_dir().join("index"), repo.hash_algorithm())?;
+            let id = write_tree_from_index(&repo, &index)?;
+            println!("{id}");
+        }
+        Commands::CommitTree {
+            tree,
+            parent,
+            message,
+        } => {
+            let repo = Repository::discover(".")?;
+            let tree_id = ObjectId::from_str(&tree)?;
+            let parents = parent
+                .map(|p| ObjectId::from_str(&p))
+                .transpose()?
+                .into_iter()
+                .collect();
+            let sig = default_signature();
+            let commit = Commit {
+                tree: tree_id,
+                parents,
+                author: sig.clone(),
+                committer: sig,
+                message,
+            };
+            let id = repo.objects().write(&commit.to_raw_object())?;
+            println!("{id}");
+        }
+        Commands::ShowRef => {
+            let repo = Repository::discover(".")?;
+            let refs = RefStore::new(repo.git_dir());
+            for (name, id) in refs.list_refs()? {
+                println!("{id} {name}");
+            }
+        }
+        Commands::UpdateRef { refname, newvalue } => {
+            let repo = Repository::discover(".")?;
+            let refs = RefStore::new(repo.git_dir());
+            let id = ObjectId::from_str(&newvalue)?;
+            refs.update_ref(&refname, &id)?;
+        }
         Commands::HashObject {
             kind,
             write,
@@ -112,12 +393,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 return Err("either --stdin or <file> must be provided".into());
             };
-
             let raw = RawObject::new(obj_type, data);
             if write {
                 let repo = Repository::discover(".")?;
-                let id = repo.objects().write(&raw)?;
-                println!("{id}");
+                println!("{}", repo.objects().write(&raw)?);
             } else {
                 let algo = Repository::discover(".")
                     .map(|r| r.hash_algorithm())

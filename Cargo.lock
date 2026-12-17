@@ -224,8 +224,12 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "git-oss-core",
+ "git-oss-index",
  "git-oss-objects",
+ "git-oss-refs",
  "git-oss-repository",
+ "git-oss-trees",
+ "tempfile",
  "thiserror",
 ]
 
@@ -257,6 +261,7 @@ dependencies = [
 name = "git-oss-index"
 version = "0.1.0"
 dependencies = [
+ "git-oss-core",
  "thiserror",
 ]
 
@@ -289,6 +294,7 @@ dependencies = [
 name = "git-oss-refs"
 version = "0.1.0"
 dependencies = [
+ "git-oss-core",
  "thiserror",
 ]
 
@@ -319,6 +325,8 @@ dependencies = [
 name = "git-oss-trees"
 version = "0.1.0"
 dependencies = [
+ "git-oss-core",
+ "git-oss-objects",
  "thiserror",
 ]
 

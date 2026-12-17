@@ -1,5 +1,7 @@
 //! Git object database: blob, tree, commit, tag, and loose object storage.
 
+pub mod commit;
+
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};

@@ -13,4 +13,10 @@ clap.workspace = true
 thiserror.workspace = true
 git-oss-core = { path = "../git-oss-core" }
 git-oss-objects = { path = "../git-oss-objects" }
+git-oss-trees = { path = "../git-oss-trees" }
+git-oss-index = { path = "../git-oss-index" }
+git-oss-refs = { path = "../git-oss-refs" }
 git-oss-repository = { path = "../git-oss-repository" }
+
+[dev-dependencies]
+tempfile.workspace = true
