@@ -46,9 +46,9 @@ with manifest_path.open("w", encoding="utf-8", newline="\n") as manifest:
                     manifest.write(f"{hasher.hexdigest()}\t{relative}\n")
                     archive.add(file, arcname=relative, recursive=False)
 
-# 4. Build Simple-Installer with APP_NAME=git-oss
+# 4. Build Simple-Installer with APP_NAME=GPT oss
 env = os.environ.copy()
-env["APP_NAME"] = "git-oss"
+env["APP_NAME"] = "GPT oss"
 subprocess.run(["cargo", "build", "--release"], cwd=SIMPLE_INSTALLER_DIR, env=env, check=True)
 
 # 5. Assemble git-oss-setup.exe
