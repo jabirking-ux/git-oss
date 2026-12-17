@@ -21,6 +21,8 @@ git-oss-diff = { path = "../git-oss-diff" }
 git-oss-merge = { path = "../git-oss-merge" }
 git-oss-pack = { path = "../git-oss-pack" }
 git-oss-transport = { path = "../git-oss-transport" }
+git-oss-config = { path = "../git-oss-config" }
+git-oss-advanced = { path = "../git-oss-advanced" }
 git-oss-repository = { path = "../git-oss-repository" }
 
 [dev-dependencies]

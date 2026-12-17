@@ -116,6 +116,13 @@ enum Commands {
         source: PathBuf,
         target: Option<PathBuf>,
     },
+    /// Verify the connectivity and validity of objects in the database
+    Fsck,
+    /// Get repository options
+    Config {
+        #[arg(long)]
+        get: String,
+    },
     /// Display version information
     Version,
 }
@@ -457,6 +464,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             });
             git_oss_transport::clone_local(&source, &dst)?;
             println!("Cloned into '{}'", dst.display());
+        }
+        Commands::Fsck => {
+            let repo = Repository::discover(".")?;
+            let count = git_oss_advanced::fsck_loose_objects(&repo)?;
+            println!("Verified {count} loose object(s).");
+        }
+        Commands::Config { get } => {
+            let repo = Repository::discover(".")?;
+            let content = fs::read_to_string(repo.git_dir().join("config"))?;
+            let cfg = git_oss_config::GitConfig::parse(&content);
+            if let Some(val) = cfg.get(&get) {
+                println!("{val}");
+            } else {
+                return Err(format!("config key not found: {get}").into());
+            }
         }
         Commands::HashObject {
             kind,

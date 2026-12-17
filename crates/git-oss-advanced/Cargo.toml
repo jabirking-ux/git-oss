@@ -6,3 +6,6 @@ license.workspace = true
 
 [dependencies]
 thiserror.workspace = true
+git-oss-core = { path = "../git-oss-core" }
+git-oss-objects = { path = "../git-oss-objects" }
+git-oss-repository = { path = "../git-oss-repository" }

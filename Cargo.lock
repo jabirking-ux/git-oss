@@ -215,6 +215,9 @@ dependencies = [
 name = "git-oss-advanced"
 version = "0.1.0"
 dependencies = [
+ "git-oss-core",
+ "git-oss-objects",
+ "git-oss-repository",
  "thiserror",
 ]
 
@@ -223,6 +226,8 @@ name = "git-oss-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "git-oss-advanced",
+ "git-oss-config",
  "git-oss-core",
  "git-oss-diff",
  "git-oss-index",
