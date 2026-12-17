@@ -228,6 +228,7 @@ dependencies = [
  "git-oss-index",
  "git-oss-merge",
  "git-oss-objects",
+ "git-oss-pack",
  "git-oss-refs",
  "git-oss-repository",
  "git-oss-revisions",
@@ -290,6 +291,10 @@ dependencies = [
 name = "git-oss-pack"
 version = "0.1.0"
 dependencies = [
+ "flate2",
+ "git-oss-core",
+ "git-oss-objects",
+ "tempfile",
  "thiserror",
 ]
 

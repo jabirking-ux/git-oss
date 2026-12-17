@@ -6,3 +6,9 @@ license.workspace = true
 
 [dependencies]
 thiserror.workspace = true
+flate2.workspace = true
+git-oss-core = { path = "../git-oss-core" }
+git-oss-objects = { path = "../git-oss-objects" }
+
+[dev-dependencies]
+tempfile.workspace = true

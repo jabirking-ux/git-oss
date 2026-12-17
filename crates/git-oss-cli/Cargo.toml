@@ -19,6 +19,7 @@ git-oss-refs = { path = "../git-oss-refs" }
 git-oss-revisions = { path = "../git-oss-revisions" }
 git-oss-diff = { path = "../git-oss-diff" }
 git-oss-merge = { path = "../git-oss-merge" }
+git-oss-pack = { path = "../git-oss-pack" }
 git-oss-repository = { path = "../git-oss-repository" }
 
 [dev-dependencies]

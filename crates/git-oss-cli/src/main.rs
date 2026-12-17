@@ -109,6 +109,8 @@ enum Commands {
         #[arg(default_value = "HEAD")]
         object: String,
     },
+    /// Validate packed Git archive files
+    VerifyPack { pack_file: PathBuf },
     /// Display version information
     Version,
 }
@@ -432,6 +434,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 _ => {
                     io::stdout().write_all(&raw.data)?;
                 }
+            }
+        }
+        Commands::VerifyPack { pack_file } => {
+            let data = fs::read(&pack_file)?;
+            let objects = git_oss_pack::verify_pack(&data, HashAlgorithm::Sha1)?;
+            for (id, obj) in objects {
+                println!("{id} {} {}", obj.kind.as_str(), obj.data.len());
             }
         }
         Commands::HashObject {
