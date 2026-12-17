@@ -11,6 +11,12 @@ An independently engineered, open-source Git reconstruction written in Rust.
 - **Modular workspace**: Cleanly separated crates for each subsystem (`git-oss-core`, `git-oss-objects`, `git-oss-repository`, etc.).
 - **Cross-platform**: Windows, Linux, and macOS.
 
+## Installer & Credits
+
+See [installer/README.md](installer/README.md) for installation instructions.
+
+- Installer powered by [Simple-Installer](https://github.com/igorir3/Simple-Installer) by [@igorir3](https://github.com/igorir3).
+
 ## License
 
 Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).
