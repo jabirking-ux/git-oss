@@ -1,0 +1,7 @@
+/target
+/.vscode
+/assets
+/src/assets/LICENSE
+/src/assets/description.toml
+/TEST_FOLDER
+setup.exe
