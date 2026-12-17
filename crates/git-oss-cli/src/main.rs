@@ -94,6 +94,21 @@ enum Commands {
         pretty: bool,
         object: String,
     },
+    /// Resolve revision specifications
+    RevParse { rev: String },
+    /// Lists commit objects in reverse chronological order
+    RevList {
+        #[arg(short = 'n', long = "max-count")]
+        max_count: Option<usize>,
+        rev: String,
+    },
+    /// Find common ancestor for a merge
+    MergeBase { commit1: String, commit2: String },
+    /// Show various types of objects
+    Show {
+        #[arg(default_value = "HEAD")]
+        object: String,
+    },
     /// Display version information
     Version,
 }
@@ -376,6 +391,48 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let refs = RefStore::new(repo.git_dir());
             let id = ObjectId::from_str(&newvalue)?;
             refs.update_ref(&refname, &id)?;
+        }
+        Commands::RevParse { rev } => {
+            let repo = Repository::discover(".")?;
+            let refs = RefStore::new(repo.git_dir());
+            let id = git_oss_revisions::rev_parse(&rev, &refs, &repo.objects())?;
+            println!("{id}");
+        }
+        Commands::RevList { max_count, rev } => {
+            let repo = Repository::discover(".")?;
+            let refs = RefStore::new(repo.git_dir());
+            let start = git_oss_revisions::rev_parse(&rev, &refs, &repo.objects())?;
+            for id in git_oss_revisions::rev_list(start, &repo.objects(), max_count)? {
+                println!("{id}");
+            }
+        }
+        Commands::MergeBase { commit1, commit2 } => {
+            let repo = Repository::discover(".")?;
+            let refs = RefStore::new(repo.git_dir());
+            let a = git_oss_revisions::rev_parse(&commit1, &refs, &repo.objects())?;
+            let b = git_oss_revisions::rev_parse(&commit2, &refs, &repo.objects())?;
+            if let Some(base) = git_oss_revisions::merge_base(a, b, &repo.objects())? {
+                println!("{base}");
+            } else {
+                return Err("no common ancestor found".into());
+            }
+        }
+        Commands::Show { object } => {
+            let repo = Repository::discover(".")?;
+            let refs = RefStore::new(repo.git_dir());
+            let id = git_oss_revisions::rev_parse(&object, &refs, &repo.objects())?;
+            let raw = repo.objects().read(&id)?;
+            match raw.kind {
+                ObjectType::Commit => {
+                    let c = Commit::parse(&raw.data)?;
+                    println!("commit {id}");
+                    println!("Author: {} <{}>", c.author.name, c.author.email);
+                    println!("\n    {}\n", c.message.trim());
+                }
+                _ => {
+                    io::stdout().write_all(&raw.data)?;
+                }
+            }
         }
         Commands::HashObject {
             kind,
